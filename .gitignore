@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+*.log
+.DS_Store
+
+# Keep data directory structure but not actual data
+data/trades.json
+data/portfolio.json
+!data/.gitkeep

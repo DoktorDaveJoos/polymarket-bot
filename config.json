@@ -1,0 +1,35 @@
+{
+  "tradingMode": "paper",
+  "portfolio": {
+    "initialCapital": 50,
+    "currency": "USDC"
+  },
+  "intervals": {
+    "marketRefreshMs": 300000,
+    "newsRefreshMs": 120000,
+    "portfolioCheckMs": 60000
+  },
+  "marketFilters": {
+    "minVolume": 10000,
+    "minLiquidity": 5000,
+    "maxMarkets": 50,
+    "activeOnly": true
+  },
+  "risk": {
+    "maxPositionPct": 0.10,
+    "maxOpenPositions": 5,
+    "minEdge": 0.10,
+    "stopLossPct": -0.20,
+    "takeProfitPct": 0.30,
+    "kellyFraction": 0.25
+  },
+  "analyst": {
+    "model": "claude-3-5-haiku-20241022",
+    "maxTokens": 1024,
+    "minConfidence": 0.6
+  },
+  "alerts": {
+    "console": true,
+    "telegram": false
+  }
+}
