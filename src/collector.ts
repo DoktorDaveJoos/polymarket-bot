@@ -14,9 +14,8 @@ export async function fetchMarkets(config: Config): Promise<Market[]> {
   try {
     console.log('[Collector] Fetching markets from Polymarket...');
 
-    // Gamma API returns market metadata with better filtering
     const url = new URL(`${GAMMA_API}/markets`);
-    url.searchParams.set('limit', String(maxMarkets * 2)); // fetch extra, filter later
+    url.searchParams.set('limit', String(maxMarkets * 2));
     url.searchParams.set('active', String(activeOnly));
     url.searchParams.set('closed', 'false');
     url.searchParams.set('order', 'volume24hr');
@@ -32,10 +31,26 @@ export async function fetchMarkets(config: Config): Promise<Market[]> {
 
     const rawMarkets: any[] = await resp.json();
 
+    const now = Date.now();
     const markets: Market[] = rawMarkets
       .filter((m: any) => {
         const vol = parseFloat(m.volume24hr || m.volume || '0');
         const liq = parseFloat(m.liquidity || '0');
+        // [Fix #8] Skip expired markets
+        const endDate = m.endDate || m.end_date_iso || '';
+        if (endDate && new Date(endDate).getTime() < now) return false;
+        // [Fix #12] Skip non-binary markets
+        let outcomes: string[];
+        try {
+          outcomes = typeof m.outcomes === 'string' ? JSON.parse(m.outcomes) : (m.outcomes || []);
+        } catch { outcomes = []; }
+        if (outcomes.length !== 2) {
+          // Log non-binary markets we're skipping
+          if (outcomes.length > 2) {
+            console.log(`[Collector] Skipping non-binary market (${outcomes.length} outcomes): "${(m.question || '').slice(0, 50)}"`);
+          }
+          return false;
+        }
         return vol >= minVolume || liq >= minLiquidity;
       })
       .slice(0, maxMarkets)
@@ -49,9 +64,25 @@ export async function fetchMarkets(config: Config): Promise<Market[]> {
   }
 }
 
+/** Fetch ALL markets (including closed) for resolution checking */
+export async function fetchMarketsByIds(ids: string[]): Promise<any[]> {
+  const results: any[] = [];
+  for (const id of ids) {
+    try {
+      const resp = await fetch(`${GAMMA_API}/markets?id=${id}`, {
+        headers: { 'Accept': 'application/json' },
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (Array.isArray(data) && data.length > 0) results.push(data[0]);
+      }
+    } catch {}
+  }
+  return results;
+}
+
 /** Parse a Gamma API market response into our Market type */
 function parseGammaMarket(m: any): Market {
-  // Parse outcome prices - Gamma returns them as JSON strings or arrays
   let outcomePrices: number[] = [0.5, 0.5];
   try {
     if (typeof m.outcomePrices === 'string') {
@@ -59,9 +90,7 @@ function parseGammaMarket(m: any): Market {
     } else if (Array.isArray(m.outcomePrices)) {
       outcomePrices = m.outcomePrices.map(Number);
     }
-  } catch {
-    // fallback to bestAsk/bestBid from CLOB if available
-  }
+  } catch {}
 
   let outcomes: string[] = ['Yes', 'No'];
   try {
@@ -97,8 +126,6 @@ function parseGammaMarket(m: any): Market {
 /** Extract search keywords from market question */
 function extractKeywords(question: string, description: string): string[] {
   const text = `${question} ${description}`;
-
-  // Remove common words and extract meaningful terms
   const stopWords = new Set([
     'will', 'the', 'be', 'is', 'are', 'was', 'were', 'a', 'an', 'and', 'or',
     'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'from', 'as',
@@ -117,11 +144,9 @@ function extractKeywords(question: string, description: string): string[] {
     .map(w => w.trim())
     .filter(Boolean);
 
-  // Take unique keywords, prioritize capitalized words (proper nouns)
   const seen = new Set<string>();
   const keywords: string[] = [];
 
-  // Proper nouns first
   for (const w of words) {
     const lower = w.toLowerCase();
     if (!seen.has(lower) && w[0] === w[0].toUpperCase()) {
@@ -129,8 +154,6 @@ function extractKeywords(question: string, description: string): string[] {
       keywords.push(w);
     }
   }
-
-  // Then remaining
   for (const w of words) {
     const lower = w.toLowerCase();
     if (!seen.has(lower)) {
@@ -139,18 +162,16 @@ function extractKeywords(question: string, description: string): string[] {
     }
   }
 
-  return keywords.slice(0, 8); // top 8 keywords
+  return keywords.slice(0, 8);
 }
 
 /** Fetch CLOB orderbook prices for more accurate pricing */
 export async function fetchClobPrices(market: Market): Promise<{ yes: number; no: number } | null> {
   try {
-    // The CLOB API uses token_id, which maps to the conditionId
     const url = `${CLOB_API}/midpoint?token_id=${market.conditionId}`;
     const resp = await fetch(url, {
       headers: { 'Accept': 'application/json' },
     });
-
     if (!resp.ok) return null;
     const data = await resp.json();
     const mid = parseFloat(data.mid || '0');
@@ -171,91 +192,103 @@ export async function fetchNews(
   }
 
   const allNews: NewsItem[] = [];
-  // Batch: pick top markets by volume to search news for
-  const topMarkets = markets
-    .sort((a, b) => b.volume - a.volume)
-    .slice(0, 10);
 
-  for (const market of topMarkets) {
+  // [Fix #10] Mix top 5 by volume + 5 random from the rest for better edge discovery
+  const sorted = [...markets].sort((a, b) => b.volume - a.volume);
+  const top5 = sorted.slice(0, 5);
+  const rest = sorted.slice(5);
+  const random5 = rest.sort(() => Math.random() - 0.5).slice(0, 5);
+  const selectedMarkets = [...top5, ...random5];
+
+  let rateLimited = false;
+  for (const market of selectedMarkets) {
+    if (rateLimited) break; // Stop if we hit rate limit
     try {
       const query = buildNewsQuery(market);
       const items = await searchBrave(query, braveApiKey, market.id);
+      if (items === null as any) { rateLimited = true; break; } // sentinel for rate limit
       allNews.push(...items);
-
-      // Rate limit: brief pause between searches
-      await sleep(300);
+      await sleep(350); // Rate limit
     } catch (err) {
-      console.error(`[Collector] News search failed for "${market.question}":`, (err as Error).message);
+      if ((err as Error).message === 'BRAVE_RATE_LIMITED') { rateLimited = true; break; }
+      console.error(`[Collector] News search failed for "${market.question.slice(0, 50)}":`, (err as Error).message);
     }
   }
 
-  console.log(`[Collector] Collected ${allNews.length} news items for ${topMarkets.length} markets`);
+  console.log(`[Collector] Collected ${allNews.length} news items for ${selectedMarkets.length} markets`);
   return deduplicateNews(allNews);
 }
 
 /** Build a focused search query from market data */
 function buildNewsQuery(market: Market): string {
-  // Use top 3-4 keywords for a focused query
   const keywords = market.keywords.slice(0, 4).join(' ');
   return keywords || market.question.slice(0, 80);
 }
 
-/** Search Brave API */
+/** Search Brave API — tries news endpoint first, falls back to web search.
+ *  Throws 'BRAVE_RATE_LIMITED' if quota/rate limit hit. */
 async function searchBrave(
   query: string,
   apiKey: string,
   marketId: string,
 ): Promise<NewsItem[]> {
-  const url = new URL('https://api.search.brave.com/res/v1/news/search');
-  url.searchParams.set('q', query);
-  url.searchParams.set('count', '5');
-  url.searchParams.set('freshness', 'pd'); // past day
+  const headers = {
+    'Accept': 'application/json',
+    'Accept-Encoding': 'gzip',
+    'X-Subscription-Token': apiKey,
+  };
 
-  const resp = await fetch(url.toString(), {
-    headers: {
-      'Accept': 'application/json',
-      'Accept-Encoding': 'gzip',
-      'X-Subscription-Token': apiKey,
-    },
-  });
-
-  if (!resp.ok) {
-    // Fallback to web search if news search fails
-    const webUrl = new URL('https://api.search.brave.com/res/v1/web/search');
-    webUrl.searchParams.set('q', query);
-    webUrl.searchParams.set('count', '5');
-    webUrl.searchParams.set('freshness', 'pd');
-
-    const webResp = await fetch(webUrl.toString(), {
-      headers: {
-        'Accept': 'application/json',
-        'Accept-Encoding': 'gzip',
-        'X-Subscription-Token': apiKey,
-      },
-    });
-
-    if (!webResp.ok) return [];
-
-    const webData = await webResp.json();
-    return (webData.web?.results || []).slice(0, 3).map((r: any) => ({
+  // Helper to parse results
+  const parseResults = (results: any[], isNews: boolean): NewsItem[] =>
+    (results || []).slice(0, 3).map((r: any) => ({
       title: r.title || '',
       url: r.url || '',
       snippet: r.description || '',
-      source: new URL(r.url || 'https://unknown').hostname,
+      source: isNews ? (r.meta_url?.hostname || extractHostname(r.url)) : extractHostname(r.url),
       publishedAt: r.age || new Date().toISOString(),
       relevantMarketIds: [marketId],
     }));
+
+  // Try news search first
+  const newsUrl = new URL('https://api.search.brave.com/res/v1/news/search');
+  newsUrl.searchParams.set('q', query);
+  newsUrl.searchParams.set('count', '5');
+  newsUrl.searchParams.set('freshness', 'pw');
+
+  const resp = await fetch(newsUrl.toString(), { headers });
+
+  if (resp.status === 429) {
+    console.warn('[Collector] Brave API rate/quota limited — stopping news searches this cycle');
+    throw new Error('BRAVE_RATE_LIMITED');
   }
 
-  const data = await resp.json();
-  return (data.results || []).slice(0, 3).map((r: any) => ({
-    title: r.title || '',
-    url: r.url || '',
-    snippet: r.description || '',
-    source: r.meta_url?.hostname || new URL(r.url || 'https://unknown').hostname,
-    publishedAt: r.age || new Date().toISOString(),
-    relevantMarketIds: [marketId],
-  }));
+  if (resp.ok) {
+    const data = await resp.json();
+    const results = parseResults(data.results, true);
+    if (results.length > 0) return results;
+  }
+
+  // Fallback to web search
+  const webUrl = new URL('https://api.search.brave.com/res/v1/web/search');
+  webUrl.searchParams.set('q', query);
+  webUrl.searchParams.set('count', '5');
+  webUrl.searchParams.set('freshness', 'pw');
+
+  const webResp = await fetch(webUrl.toString(), { headers });
+
+  if (webResp.status === 429) {
+    console.warn('[Collector] Brave API rate/quota limited — stopping news searches this cycle');
+    throw new Error('BRAVE_RATE_LIMITED');
+  }
+
+  if (!webResp.ok) return [];
+
+  const webData = await webResp.json();
+  return parseResults(webData.web?.results, false);
+}
+
+function extractHostname(url: string): string {
+  try { return new URL(url || 'https://unknown').hostname; } catch { return 'unknown'; }
 }
 
 /** Deduplicate news by URL */

@@ -6,7 +6,7 @@
   },
   "intervals": {
     "marketRefreshMs": 300000,
-    "newsRefreshMs": 120000,
+    "newsRefreshMs": 1800000,
     "portfolioCheckMs": 60000
   },
   "marketFilters": {
@@ -16,15 +16,15 @@
     "activeOnly": true
   },
   "risk": {
-    "maxPositionPct": 0.10,
+    "maxPositionPct": 0.1,
     "maxOpenPositions": 5,
-    "minEdge": 0.10,
-    "stopLossPct": -0.20,
-    "takeProfitPct": 0.30,
+    "minEdge": 0.1,
+    "stopLossPct": -0.2,
+    "takeProfitPct": 0.3,
     "kellyFraction": 0.25
   },
   "analyst": {
-    "model": "claude-3-5-haiku-20241022",
+    "model": "gpt-4o-mini",
     "maxTokens": 1024,
     "minConfidence": 0.6
   },

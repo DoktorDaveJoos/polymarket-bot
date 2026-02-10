@@ -53,7 +53,8 @@ export function evaluateSignal(
   // where: b = odds received (payout ratio), p = probability of winning, q = 1-p
   const entryPrice = signal.currentPrice;
   const winPayout = (1 / entryPrice) - 1; // If we buy at 0.40, we get 1/0.40 = 2.5x, so profit is 1.5x
-  const p = signal.fairProbability; // Our estimated probability of winning
+  // [Fix #3] For BUY_NO, use 1 - fairProbability (probability that NO wins)
+  const p = signal.direction === 'BUY_YES' ? signal.fairProbability : 1 - signal.fairProbability;
   const q = 1 - p;
   const b = winPayout;
 

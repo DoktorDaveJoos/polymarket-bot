@@ -2,21 +2,21 @@
 // AI Analyst - Claude-powered market analysis
 // ============================================================
 
-import Anthropic from '@anthropic-ai/sdk';
+import OpenAI from 'openai';
 import type { Market, NewsItem, Signal, Config } from './types.js';
 import { randomUUID } from 'crypto';
 
-let anthropic: Anthropic | null = null;
+let openai: OpenAI | null = null;
 
-function getClient(): Anthropic {
-  if (!anthropic) {
-    const apiKey = process.env.ANTHROPIC_API_KEY;
+function getClient(): OpenAI {
+  if (!openai) {
+    const apiKey = process.env.OPENAI_API_KEY;
     if (!apiKey) {
-      throw new Error('ANTHROPIC_API_KEY not set');
+      throw new Error('OPENAI_API_KEY not set');
     }
-    anthropic = new Anthropic({ apiKey });
+    openai = new OpenAI({ apiKey });
   }
-  return anthropic;
+  return openai;
 }
 
 /** Analyze markets against news and generate trading signals */
@@ -100,7 +100,7 @@ function groupNewsByMarket(
 
 /** Analyze a single market with its news using Claude */
 async function analyzeMarket(
-  client: Anthropic,
+  client: OpenAI,
   market: Market,
   news: NewsItem[],
   config: Config,
@@ -142,17 +142,14 @@ Rules:
 - Only recommend BUY if the edge (difference between fair price and market price) is significant
 - Be conservative. When uncertain, SKIP.`;
 
-  const response = await client.messages.create({
+  const response = await client.chat.completions.create({
     model: config.analyst.model,
     max_tokens: config.analyst.maxTokens,
     messages: [{ role: 'user', content: prompt }],
   });
 
-  // Parse Claude's response
-  const text = response.content
-    .filter((b): b is Anthropic.TextBlock => b.type === 'text')
-    .map(b => b.text)
-    .join('');
+  // Parse OpenAI's response
+  const text = response.choices[0]?.message?.content || '';
 
   try {
     // Try to extract JSON from the response

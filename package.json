@@ -9,7 +9,13 @@
     "build": "tsc",
     "check": "tsc --noEmit"
   },
-  "keywords": ["polymarket", "trading-bot", "ai", "prediction-markets", "claude"],
+  "keywords": [
+    "polymarket",
+    "trading-bot",
+    "ai",
+    "prediction-markets",
+    "claude"
+  ],
   "author": "David Joos",
   "license": "MIT",
   "private": true,
@@ -20,6 +26,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",
     "dotenv": "^16.4.7",
+    "openai": "^6.17.0",
     "tsx": "^4.19.0"
   },
   "devDependencies": {
